@@ -108,3 +108,63 @@ where
         self.store.is_empty()
     }
 }
+
+/// Statistics collected by a [`ClawCache`] instance.
+///
+/// Retrieve via [`crate::ClawEngine::cache_stats`].
+///
+/// # Example
+///
+/// ```rust
+/// use claw_core::CacheStats;
+/// let stats = CacheStats::new();
+/// assert_eq!(stats.hit_ratio(), 0.0);
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct CacheStats {
+    /// Number of cache lookups that found an entry.
+    pub hit_count: u64,
+    /// Number of cache lookups that found no entry.
+    pub miss_count: u64,
+    /// Total number of entries inserted into the cache.
+    pub insert_count: u64,
+    /// Total number of entries evicted from the cache.
+    pub evict_count: u64,
+}
+
+impl CacheStats {
+    /// Create a zeroed [`CacheStats`].
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use claw_core::CacheStats;
+    /// let s = CacheStats::new();
+    /// assert_eq!(s.hit_count, 0);
+    /// ```
+    pub fn new() -> Self {
+        CacheStats::default()
+    }
+
+    /// Cache hit ratio as a value between `0.0` and `1.0`.
+    ///
+    /// Returns `0.0` if no lookups have been performed yet.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use claw_core::CacheStats;
+    /// let mut s = CacheStats::new();
+    /// s.hit_count = 3;
+    /// s.miss_count = 1;
+    /// assert!((s.hit_ratio() - 0.75).abs() < f64::EPSILON);
+    /// ```
+    pub fn hit_ratio(&self) -> f64 {
+        let total = self.hit_count + self.miss_count;
+        if total == 0 {
+            0.0
+        } else {
+            self.hit_count as f64 / total as f64
+        }
+    }
+}

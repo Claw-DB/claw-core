@@ -62,3 +62,53 @@ pub async fn journal_mode(pool: &SqlitePool) -> ClawResult<String> {
         .await?;
     Ok(row.0)
 }
+
+/// The WAL checkpoint mode.
+///
+/// # Example
+///
+/// ```rust
+/// use claw_core::CheckpointMode;
+/// assert_eq!(CheckpointMode::Passive.as_str(), "PASSIVE");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointMode {
+    /// Checkpoint as many frames as possible without waiting for readers.
+    Passive,
+    /// Wait for readers to finish, then checkpoint everything.
+    Full,
+    /// Like [`CheckpointMode::Full`] but also resets the WAL frame counter.
+    Restart,
+    /// Like [`CheckpointMode::Restart`] but also truncates the WAL file.
+    Truncate,
+}
+
+impl CheckpointMode {
+    /// Return the PRAGMA argument string for this mode.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use claw_core::CheckpointMode;
+    /// assert_eq!(CheckpointMode::Full.as_str(), "FULL");
+    /// ```
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CheckpointMode::Passive => "PASSIVE",
+            CheckpointMode::Full => "FULL",
+            CheckpointMode::Restart => "RESTART",
+            CheckpointMode::Truncate => "TRUNCATE",
+        }
+    }
+}
+
+/// The result of a WAL checkpoint operation.
+///
+/// Returned by checkpoint helpers to report success or failure details.
+#[derive(Debug, Clone)]
+pub struct CheckpointResult {
+    /// The checkpoint mode that was used.
+    pub mode: CheckpointMode,
+    /// Whether the checkpoint completed successfully.
+    pub success: bool,
+}

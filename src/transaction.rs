@@ -15,15 +15,27 @@ use uuid::Uuid;
 use crate::engine::ClawEngine;
 use crate::error::{ClawError, ClawResult};
 
-// ── MemoryRecord ─────────────────────────────────────────────────────────────
+// ── CacheRecord ──────────────────────────────────────────────────────────────
 
-/// A key-value memory record that can be staged for cache operations.
+/// A key-value cache record that can be staged for deferred cache operations.
 ///
-/// `MemoryRecord` mirrors the fields that are relevant to the in-memory cache
-/// layer: a string `key`, an arbitrary JSON `value`, and the `agent_id` that
-/// owns the record.
+/// `CacheRecord` mirrors the fields relevant to the in-memory cache layer:
+/// a string `key`, an arbitrary JSON `value`, and the `agent_id` that owns
+/// the record.
+///
+/// # Example
+///
+/// ```rust
+/// use claw_core::CacheRecord;
+/// let r = CacheRecord {
+///     agent_id: "agent-1".to_string(),
+///     key: "my-key".to_string(),
+///     value: serde_json::json!({"hello": "world"}),
+/// };
+/// assert_eq!(r.key, "my-key");
+/// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MemoryRecord {
+pub struct CacheRecord {
     /// The agent that owns this record.
     pub agent_id: String,
     /// Logical key within the agent's scratchpad.
@@ -38,10 +50,18 @@ pub struct MemoryRecord {
 ///
 /// Variants are staged via [`ClawTransaction::stage`] and retrieved with
 /// [`ClawTransaction::pending_cache_ops`].
+///
+/// # Example
+///
+/// ```rust
+/// use claw_core::{CacheOp, CacheRecord};
+/// use uuid::Uuid;
+/// let op = CacheOp::Delete(Uuid::new_v4());
+/// ```
 #[derive(Debug, Clone)]
 pub enum CacheOp {
     /// Insert or update the record identified by the given [`Uuid`].
-    Insert(Uuid, MemoryRecord),
+    Insert(Uuid, CacheRecord),
     /// Remove the record identified by the given [`Uuid`] from the cache.
     Delete(Uuid),
     /// Invalidate the entire cache.
@@ -53,13 +73,27 @@ pub enum CacheOp {
 /// A wrapper around a SQLite transaction with deferred cache operations.
 ///
 /// Obtain a [`ClawTransaction`] via [`ClawTransaction::begin`] or
-/// [`ClawEngine::begin_transaction`]. Call [`ClawTransaction::commit`] to
+/// [`ClawEngine::transaction`]. Call [`ClawTransaction::commit`] to
 /// persist changes or allow the value to be dropped to trigger an implicit
 /// rollback.
 ///
 /// Cache mutations that should be applied after a successful commit can be
 /// registered with [`ClawTransaction::stage`] and retrieved afterwards with
 /// [`ClawTransaction::pending_cache_ops`].
+///
+/// # Example
+///
+/// ```rust,no_run
+/// # use claw_core::{ClawEngine, MemoryRecord, MemoryType};
+/// # async fn example() -> claw_core::ClawResult<()> {
+/// # let engine = ClawEngine::open_default().await?;
+/// let mut tx = engine.transaction().await?;
+/// let r = MemoryRecord::new("hello", MemoryType::Semantic, vec![], None);
+/// tx.insert_memory(&r).await?;
+/// tx.commit().await?;
+/// # Ok(())
+/// # }
+/// ```
 pub struct ClawTransaction<'c> {
     inner: Transaction<'c, Sqlite>,
     cache_ops: Vec<CacheOp>,
@@ -130,6 +164,60 @@ impl<'c> ClawTransaction<'c> {
     /// raw SQLx queries.
     pub fn inner_mut(&mut self) -> &mut Transaction<'c, Sqlite> {
         &mut self.inner
+    }
+
+    /// Insert a [`crate::store::memory::MemoryRecord`] within this transaction.
+    ///
+    /// Both the `memories` table and the `memories_fts` FTS5 index are updated
+    /// atomically as part of the same transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ClawError`] if the SQL execution fails or serialization fails.
+    ///
+    /// # Example
+    ///
+    /// ```rust,no_run
+    /// # use claw_core::{ClawEngine, MemoryRecord, MemoryType};
+    /// # async fn example() -> claw_core::ClawResult<()> {
+    /// # let engine = ClawEngine::open_default().await?;
+    /// let mut tx = engine.transaction().await?;
+    /// let r = MemoryRecord::new("transactional", MemoryType::Episodic, vec![], None);
+    /// let id = tx.insert_memory(&r).await?;
+    /// tx.commit().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn insert_memory(
+        &mut self,
+        record: &crate::store::memory::MemoryRecord,
+    ) -> ClawResult<Uuid> {
+        let tags =
+            serde_json::to_string(&record.tags).map_err(ClawError::Serialization)?;
+        let tx = self.inner_mut();
+
+        sqlx::query(
+            "INSERT INTO memories \
+             (id, content, memory_type, tags, ttl_seconds, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(record.id.to_string())
+        .bind(&record.content)
+        .bind(record.memory_type.as_str())
+        .bind(&tags)
+        .bind(record.ttl_seconds.map(|s| s as i64))
+        .bind(record.created_at.to_rfc3339())
+        .bind(record.updated_at.to_rfc3339())
+        .execute(&mut **tx)
+        .await?;
+
+        sqlx::query("INSERT INTO memories_fts(id, content) VALUES (?, ?)")
+            .bind(record.id.to_string())
+            .bind(&record.content)
+            .execute(&mut **tx)
+            .await?;
+
+        Ok(record.id)
     }
 }
 
