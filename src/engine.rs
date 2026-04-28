@@ -86,4 +86,15 @@ impl ClawEngine {
     pub async fn close(self) {
         self.pool.close().await;
     }
+
+    /// Begin a new [`crate::transaction::ClawTransaction`] against this engine.
+    ///
+    /// This is a convenience wrapper around [`crate::transaction::ClawTransaction::begin`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClawError::Transaction`] if the pool cannot start a transaction.
+    pub async fn begin_transaction(&self) -> ClawResult<crate::transaction::ClawTransaction<'_>> {
+        crate::transaction::ClawTransaction::begin(self).await
+    }
 }
