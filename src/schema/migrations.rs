@@ -7,7 +7,7 @@
 
 use sqlx::SqlitePool;
 
-use crate::error::ClawResult;
+use crate::error::{ClawError, ClawResult};
 
 /// Apply all pending embedded migrations to `pool`.
 ///
@@ -19,6 +19,9 @@ use crate::error::ClawResult;
 /// Returns a [`crate::error::ClawError::Migration`] if any migration step
 /// fails.
 pub async fn run_migrations(pool: &SqlitePool) -> ClawResult<()> {
-    sqlx::migrate!("./migrations").run(pool).await?;
+    sqlx::migrate!("./migrations")
+        .run(pool)
+        .await
+        .map_err(|e| ClawError::Migration(e.to_string()))?;
     Ok(())
 }
