@@ -6,5 +6,7 @@
 
 pub mod active;
 pub mod context;
+pub mod memory;
 pub mod session;
+pub mod session_lifecycle;
 pub mod tool_output;

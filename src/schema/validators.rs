@@ -24,6 +24,8 @@ pub async fn validate_schema(pool: &SqlitePool) -> ClawResult<()> {
         "session_state",
         "tool_output",
         "context",
+        "memories",
+        "sessions",
     ];
 
     let rows: Vec<(String,)> =

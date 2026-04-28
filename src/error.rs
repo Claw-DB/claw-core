@@ -23,11 +23,21 @@ pub enum ClawError {
 
     /// The requested record was not found.
     #[error("{entity} with id '{id}' not found")]
-    NotFound { entity: String, id: String },
+    NotFound {
+        /// The entity type that was not found.
+        entity: String,
+        /// The identifier that was searched for.
+        id: String,
+    },
 
     /// A unique constraint violation occurred.
     #[error("{entity} with id '{id}' already exists")]
-    Conflict { entity: String, id: String },
+    Conflict {
+        /// The entity type that already exists.
+        entity: String,
+        /// The conflicting identifier.
+        id: String,
+    },
 
     /// A serialization or deserialization error occurred.
     #[error("serialization error: {0}")]
