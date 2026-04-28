@@ -9,25 +9,29 @@ use thiserror::Error;
 /// The unified error type for claw-core operations.
 #[derive(Debug, Error)]
 pub enum ClawError {
-    /// Configuration validation failed.
-    #[error("configuration error: {0}")]
-    Config(String),
-
     /// An underlying SQLx database error occurred.
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
 
     /// A migration step failed.
     #[error("migration error: {0}")]
-    Migration(#[from] sqlx::migrate::MigrateError),
+    Migration(String),
+
+    /// Configuration validation failed.
+    #[error("configuration error: {0}")]
+    Config(String),
+
+    /// The requested record was not found.
+    #[error("{entity} with id '{id}' not found")]
+    NotFound { entity: String, id: String },
+
+    /// A unique constraint violation occurred.
+    #[error("{entity} with id '{id}' already exists")]
+    Conflict { entity: String, id: String },
 
     /// A serialization or deserialization error occurred.
     #[error("serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
-
-    /// An I/O error occurred (e.g. while managing snapshot files).
-    #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
 
     /// A snapshot operation failed.
     #[error("snapshot error: {0}")]
@@ -40,6 +44,14 @@ pub enum ClawError {
     /// A cache operation failed.
     #[error("cache error: {0}")]
     Cache(String),
+
+    /// The caller supplied invalid input.
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+
+    /// An I/O error occurred (e.g. while managing snapshot files).
+    #[error("I/O error: {0}")]
+    IoError(#[from] std::io::Error),
 
     /// A store operation failed.
     #[error("store error: {0}")]
