@@ -43,4 +43,4 @@ pub use config::{ClawConfig, ClawConfigBuilder, JournalMode};
 pub use engine::ClawEngine;
 pub use error::{ClawError, ClawResult};
 pub use snapshot::Snapshotter;
-pub use transaction::ClawTransaction;
+pub use transaction::{CacheOp, ClawTransaction, MemoryRecord};
