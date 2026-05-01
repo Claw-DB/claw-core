@@ -8,8 +8,8 @@ license = "MIT"
 repository = "https://github.com/Claw-DB/claw-core"
 documentation = "https://docs.rs/claw-core"
 readme       = "README.md"
-keywords = ["database", "sqlite", "embedded", "ai", "agent"]
-categories = ["database", "asynchronous", "agent", "OpenClaw"]
+keywords = ["database", "sqlite", "ai", "agent", "OpenClaw"]
+categories = ["database", "asynchronous"]
 exclude      = ["target/", "benches/", ".github/", "tests/fixtures/"]
 
 [lib]
