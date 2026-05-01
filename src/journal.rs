@@ -26,11 +26,9 @@ pub async fn configure_wal(pool: &SqlitePool, checkpoint_pages: u32) -> ClawResu
         .execute(pool)
         .await?;
 
-    sqlx::query(&format!(
-        "PRAGMA wal_autocheckpoint = {checkpoint_pages}"
-    ))
-    .execute(pool)
-    .await?;
+    sqlx::query(&format!("PRAGMA wal_autocheckpoint = {checkpoint_pages}"))
+        .execute(pool)
+        .await?;
 
     tracing::debug!(checkpoint_pages, "WAL configured");
     Ok(())

@@ -67,14 +67,14 @@ pub mod transaction;
 
 pub use cache::CacheStats;
 pub use config::{ClawConfig, ClawConfigBuilder, JournalMode};
-pub use engine::{ClawEngine, DbStats};
+pub use engine::{ClawEngine, ClawStats, DbStats};
 pub use error::{ClawError, ClawResult};
 pub use journal::{CheckpointMode, CheckpointResult};
-pub use snapshot::{SnapshotMeta, Snapshotter};
-pub use store::memory::{MemoryRecord, MemoryType};
+pub use snapshot::{SnapshotManifest, SnapshotMeta, Snapshotter};
+pub use store::memory::{ListOptions, MemoryRecord, MemoryType};
 pub use store::session_lifecycle::Session;
 pub use store::tool_output::ToolOutputRecord as ToolOutput;
-pub use transaction::{CacheOp, CacheRecord, ClawTransaction};
+pub use transaction::{CacheOp, CacheRecord, ClawTransaction, StagedOp};
 
 /// The claw-core prelude — import this for the most commonly used types.
 ///
@@ -82,7 +82,5 @@ pub use transaction::{CacheOp, CacheRecord, ClawTransaction};
 /// use claw_core::prelude::*;
 /// ```
 pub mod prelude {
-    pub use crate::{
-        ClawConfig, ClawEngine, ClawError, ClawResult, MemoryRecord, MemoryType,
-    };
+    pub use crate::{ClawConfig, ClawEngine, ClawError, ClawResult, MemoryRecord, MemoryType};
 }

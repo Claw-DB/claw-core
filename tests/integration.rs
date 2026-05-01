@@ -134,9 +134,18 @@ async fn search_by_tag() {
     let dir = TempDir::new().expect("tempdir");
     let engine = make_engine(&dir).await;
 
-    let r1 = MemoryRecord::new("alpha", MemoryType::Semantic, vec!["rust".to_string()], None);
-    let r2 =
-        MemoryRecord::new("beta", MemoryType::Semantic, vec!["python".to_string()], None);
+    let r1 = MemoryRecord::new(
+        "alpha",
+        MemoryType::Semantic,
+        vec!["rust".to_string()],
+        None,
+    );
+    let r2 = MemoryRecord::new(
+        "beta",
+        MemoryType::Semantic,
+        vec!["python".to_string()],
+        None,
+    );
     let r3 = MemoryRecord::new(
         "gamma",
         MemoryType::Semantic,
@@ -224,10 +233,7 @@ async fn tool_output_record_and_list() {
     };
     engine.record_tool_output(&output).await.expect("record");
 
-    let outputs = engine
-        .list_tool_outputs(session_id)
-        .await
-        .expect("list");
+    let outputs = engine.list_tool_outputs(session_id).await.expect("list");
     assert_eq!(outputs.len(), 1);
     assert_eq!(outputs[0].tool_name, "calculator");
     assert!(outputs[0].success);
@@ -320,9 +326,7 @@ async fn snapshot_create_and_restore() {
     engine.close().await;
 
     let snapshotter = Snapshotter::new(&snap_dir).expect("snapshotter");
-    snapshotter
-        .restore(&meta.path, &db_path)
-        .expect("restore");
+    snapshotter.restore(&meta.path, &db_path).expect("restore");
 
     let engine2 = ClawEngine::open(config).await.expect("reopen");
     let restored = engine2.get_memory(id).await.expect("get restored");
@@ -362,12 +366,9 @@ async fn fts_search() {
     let dir = TempDir::new().expect("tempdir");
     let engine = make_engine(&dir).await;
 
-    let r1 =
-        MemoryRecord::new("the quick brown fox", MemoryType::Semantic, vec![], None);
-    let r2 =
-        MemoryRecord::new("lazy dog sleeps", MemoryType::Episodic, vec![], None);
-    let r3 =
-        MemoryRecord::new("quick lazy cat", MemoryType::Working, vec![], None);
+    let r1 = MemoryRecord::new("the quick brown fox", MemoryType::Semantic, vec![], None);
+    let r2 = MemoryRecord::new("lazy dog sleeps", MemoryType::Episodic, vec![], None);
+    let r3 = MemoryRecord::new("quick lazy cat", MemoryType::Working, vec![], None);
     engine.insert_memory(&r1).await.expect("insert r1");
     engine.insert_memory(&r2).await.expect("insert r2");
     engine.insert_memory(&r3).await.expect("insert r3");

@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::engine::ClawEngine;
 use crate::error::{ClawError, ClawResult};
+use crate::store::memory::MemoryRecord;
 
 // ── CacheRecord ──────────────────────────────────────────────────────────────
 
@@ -70,6 +71,23 @@ pub enum CacheOp {
 
 // ── ClawTransaction ───────────────────────────────────────────────────────────
 
+// ── StagedOp ─────────────────────────────────────────────────────────────────
+
+/// A database write operation staged in [`ClawTransaction`] for deferred
+/// two-phase commit.
+///
+/// Operations are not written to the database until [`ClawTransaction::commit`]
+/// is called, ensuring that `memories` and `memories_fts` are always updated
+/// together inside a single SQLite transaction.
+#[derive(Debug, Clone)]
+pub enum StagedOp {
+    /// Insert a new [`MemoryRecord`] into `memories`, `memories_fts`, and
+    /// `memory_tags`.
+    InsertMemory(MemoryRecord),
+}
+
+// ── ClawTransaction ───────────────────────────────────────────────────────────
+
 /// A wrapper around a SQLite transaction with deferred cache operations.
 ///
 /// Obtain a [`ClawTransaction`] via [`ClawTransaction::begin`] or
@@ -96,6 +114,8 @@ pub enum CacheOp {
 /// ```
 pub struct ClawTransaction<'c> {
     inner: Transaction<'c, Sqlite>,
+    /// Pending database write operations applied atomically on commit.
+    staged: Vec<StagedOp>,
     cache_ops: Vec<CacheOp>,
 }
 
@@ -104,6 +124,7 @@ impl<'c> ClawTransaction<'c> {
     pub(crate) fn new(inner: Transaction<'c, Sqlite>) -> Self {
         ClawTransaction {
             inner,
+            staged: Vec::new(),
             cache_ops: Vec::new(),
         }
     }
@@ -138,10 +159,59 @@ impl<'c> ClawTransaction<'c> {
 
     /// Commit the transaction, making all changes permanent.
     ///
+    /// All operations staged via [`ClawTransaction::insert_memory`] are
+    /// written to the database — including their FTS5 and tag-index rows —
+    /// inside the open transaction before the final commit, guaranteeing
+    /// atomicity.
+    ///
     /// # Errors
     ///
     /// Returns [`ClawError::Transaction`] if the commit fails.
-    pub async fn commit(self) -> ClawResult<()> {
+    pub async fn commit(mut self) -> ClawResult<()> {
+        // Phase 2: flush all staged operations into the open transaction.
+        for op in std::mem::take(&mut self.staged) {
+            match op {
+                StagedOp::InsertMemory(record) => {
+                    let tags =
+                        serde_json::to_string(&record.tags).map_err(ClawError::Serialization)?;
+                    sqlx::query(
+                        "INSERT INTO memories \
+                         (id, content, memory_type, tags, ttl_seconds, \
+                          created_at, updated_at) \
+                         VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    )
+                    .bind(record.id.to_string())
+                    .bind(&record.content)
+                    .bind(record.memory_type.as_str())
+                    .bind(&tags)
+                    .bind(record.ttl_seconds.map(|s| s as i64))
+                    .bind(record.created_at.to_rfc3339())
+                    .bind(record.updated_at.to_rfc3339())
+                    .execute(&mut *self.inner)
+                    .await?;
+
+                    // FTS5 row inserted atomically in the same transaction.
+                    sqlx::query("INSERT INTO memories_fts(id, content) VALUES (?, ?)")
+                        .bind(record.id.to_string())
+                        .bind(&record.content)
+                        .execute(&mut *self.inner)
+                        .await?;
+
+                    // Normalised tag index rows.
+                    for tag in &record.tags {
+                        sqlx::query(
+                            "INSERT OR IGNORE INTO memory_tags(memory_id, tag) \
+                             VALUES (?, ?)",
+                        )
+                        .bind(record.id.to_string())
+                        .bind(tag)
+                        .execute(&mut *self.inner)
+                        .await?;
+                    }
+                }
+            }
+        }
+
         self.inner
             .commit()
             .await
@@ -150,10 +220,16 @@ impl<'c> ClawTransaction<'c> {
 
     /// Explicitly roll back the transaction, discarding all changes.
     ///
+    /// All operations in the staging buffer are discarded without any database
+    /// writes.  Any writes made directly via [`ClawTransaction::inner_mut`]
+    /// are rolled back by the underlying SQLite transaction.
+    ///
     /// # Errors
     ///
     /// Returns [`ClawError::Transaction`] if the rollback fails.
-    pub async fn rollback(self) -> ClawResult<()> {
+    pub async fn rollback(mut self) -> ClawResult<()> {
+        // Clear staged ops — nothing has been written to the DB for these yet.
+        self.staged.clear();
         self.inner
             .rollback()
             .await
@@ -188,35 +264,9 @@ impl<'c> ClawTransaction<'c> {
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn insert_memory(
-        &mut self,
-        record: &crate::store::memory::MemoryRecord,
-    ) -> ClawResult<Uuid> {
-        let tags =
-            serde_json::to_string(&record.tags).map_err(ClawError::Serialization)?;
-        let tx = self.inner_mut();
-
-        sqlx::query(
-            "INSERT INTO memories \
-             (id, content, memory_type, tags, ttl_seconds, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(record.id.to_string())
-        .bind(&record.content)
-        .bind(record.memory_type.as_str())
-        .bind(&tags)
-        .bind(record.ttl_seconds.map(|s| s as i64))
-        .bind(record.created_at.to_rfc3339())
-        .bind(record.updated_at.to_rfc3339())
-        .execute(&mut **tx)
-        .await?;
-
-        sqlx::query("INSERT INTO memories_fts(id, content) VALUES (?, ?)")
-            .bind(record.id.to_string())
-            .bind(&record.content)
-            .execute(&mut **tx)
-            .await?;
-
+    pub async fn insert_memory(&mut self, record: &MemoryRecord) -> ClawResult<Uuid> {
+        // Phase 1: add to the staging buffer — no DB writes yet.
+        self.staged.push(StagedOp::InsertMemory(record.clone()));
         Ok(record.id)
     }
 }

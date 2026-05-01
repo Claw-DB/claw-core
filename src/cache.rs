@@ -130,6 +130,8 @@ pub struct CacheStats {
     pub insert_count: u64,
     /// Total number of entries evicted from the cache.
     pub evict_count: u64,
+    // Rolling window (private) for the last 1 000 lookups.
+    rolling: std::collections::VecDeque<bool>,
 }
 
 impl CacheStats {
@@ -143,7 +145,44 @@ impl CacheStats {
     /// assert_eq!(s.hit_count, 0);
     /// ```
     pub fn new() -> Self {
-        CacheStats::default()
+        CacheStats {
+            hit_count: 0,
+            miss_count: 0,
+            insert_count: 0,
+            evict_count: 0,
+            rolling: std::collections::VecDeque::with_capacity(1001),
+        }
+    }
+
+    /// Record a cache hit, updating both the lifetime counter and the rolling
+    /// 1 000-op window used by [`CacheStats::rolling_hit_rate`].
+    pub(crate) fn record_hit(&mut self) {
+        self.hit_count += 1;
+        if self.rolling.len() >= 1000 {
+            self.rolling.pop_front();
+        }
+        self.rolling.push_back(true);
+    }
+
+    /// Record a cache miss, updating both the lifetime counter and the rolling
+    /// 1 000-op window used by [`CacheStats::rolling_hit_rate`].
+    pub(crate) fn record_miss(&mut self) {
+        self.miss_count += 1;
+        if self.rolling.len() >= 1000 {
+            self.rolling.pop_front();
+        }
+        self.rolling.push_back(false);
+    }
+
+    /// Cache hit rate over the most recent 1 000 lookups (0.0 – 1.0).
+    ///
+    /// Returns `0.0` when fewer than one lookup has been recorded.
+    pub fn rolling_hit_rate(&self) -> f64 {
+        if self.rolling.is_empty() {
+            return 0.0;
+        }
+        let hits = self.rolling.iter().filter(|&&h| h).count();
+        hits as f64 / self.rolling.len() as f64
     }
 
     /// Cache hit ratio as a value between `0.0` and `1.0`.

@@ -70,10 +70,7 @@ impl<'a> ToolOutputStore<'a> {
     /// # Errors
     ///
     /// Returns a [`ClawError`] if the query fails.
-    pub async fn get_by_session(
-        &self,
-        session_id: &str,
-    ) -> ClawResult<Vec<ToolOutputRecord>> {
+    pub async fn get_by_session(&self, session_id: &str) -> ClawResult<Vec<ToolOutputRecord>> {
         let rows = sqlx::query_as::<_, (String, String, String, String, bool, String)>(
             "SELECT id, session_id, tool_name, output, success, created_at \
              FROM tool_output WHERE session_id = ? ORDER BY created_at ASC",

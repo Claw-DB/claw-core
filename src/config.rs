@@ -25,20 +25,15 @@ use serde::{Deserialize, Serialize};
 use crate::error::{ClawError, ClawResult};
 
 /// SQLite journal mode.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum JournalMode {
     /// Write-Ahead Logging — recommended for concurrent read/write workloads.
+    #[default]
     WAL,
     /// Default rollback journal (delete on commit).
     Delete,
     /// Truncate the journal file instead of deleting it.
     Truncate,
-}
-
-impl Default for JournalMode {
-    fn default() -> Self {
-        JournalMode::WAL
-    }
 }
 
 impl std::fmt::Display for JournalMode {
@@ -77,6 +72,14 @@ pub struct ClawConfig {
 
     /// SQLite journal mode.
     pub journal_mode: JournalMode,
+
+    /// 32-byte AES key used for SQLCipher encryption at rest.
+    ///
+    /// Only available when the `encryption` feature is enabled.  Requires
+    /// linking against a SQLCipher build of SQLite (not the default bundled
+    /// libsqlite3).  Set to `None` (the default) to disable encryption.
+    #[cfg(feature = "encryption")]
+    pub encryption_key: Option<[u8; 32]>,
 }
 
 impl Default for ClawConfig {
@@ -94,6 +97,8 @@ impl Default for ClawConfig {
             auto_migrate: true,
             snapshot_dir: None,
             journal_mode: JournalMode::WAL,
+            #[cfg(feature = "encryption")]
+            encryption_key: None,
         }
     }
 }
@@ -119,6 +124,8 @@ pub struct ClawConfigBuilder {
     auto_migrate: bool,
     snapshot_dir: Option<PathBuf>,
     journal_mode: JournalMode,
+    #[cfg(feature = "encryption")]
+    encryption_key: Option<[u8; 32]>,
 }
 
 impl Default for ClawConfigBuilder {
@@ -132,6 +139,8 @@ impl Default for ClawConfigBuilder {
             auto_migrate: defaults.auto_migrate,
             snapshot_dir: defaults.snapshot_dir,
             journal_mode: defaults.journal_mode,
+            #[cfg(feature = "encryption")]
+            encryption_key: None,
         }
     }
 }
@@ -176,6 +185,16 @@ impl ClawConfigBuilder {
     /// Set the SQLite journal mode.
     pub fn journal_mode(mut self, mode: JournalMode) -> Self {
         self.journal_mode = mode;
+        self
+    }
+
+    /// Set the 32-byte encryption key for SQLCipher at-rest encryption.
+    ///
+    /// Only available with the `encryption` feature.  Requires a SQLCipher
+    /// build of SQLite.
+    #[cfg(feature = "encryption")]
+    pub fn encryption_key(mut self, key: [u8; 32]) -> Self {
+        self.encryption_key = Some(key);
         self
     }
 
@@ -225,6 +244,8 @@ impl ClawConfigBuilder {
             auto_migrate: self.auto_migrate,
             snapshot_dir: self.snapshot_dir,
             journal_mode: self.journal_mode,
+            #[cfg(feature = "encryption")]
+            encryption_key: self.encryption_key,
         })
     }
 }
@@ -232,7 +253,6 @@ impl ClawConfigBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     #[test]
     fn default_config_is_valid() {
@@ -342,10 +362,7 @@ mod tests {
     fn config_serde_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("claw.db");
-        let config = ClawConfig::builder()
-            .db_path(db_path)
-            .build()
-            .unwrap();
+        let config = ClawConfig::builder().db_path(db_path).build().unwrap();
 
         let json = serde_json::to_string(&config).unwrap();
         let restored: ClawConfig = serde_json::from_str(&json).unwrap();

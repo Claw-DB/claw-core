@@ -99,11 +99,10 @@ impl<'a> SessionStore<'a> {
     ///
     /// Returns a [`ClawError`] if the SQL execution fails.
     pub async fn clear_session(&self, session_id: &str) -> ClawResult<u64> {
-        let result =
-            sqlx::query("DELETE FROM session_state WHERE session_id = ?")
-                .bind(session_id)
-                .execute(self.pool)
-                .await?;
+        let result = sqlx::query("DELETE FROM session_state WHERE session_id = ?")
+            .bind(session_id)
+            .execute(self.pool)
+            .await?;
 
         Ok(result.rows_affected())
     }

@@ -114,11 +114,10 @@ impl<'a> ActiveMemoryStore<'a> {
     ///
     /// Returns a [`ClawError`] if the SQL execution fails.
     pub async fn clear_agent(&self, agent_id: &str) -> ClawResult<u64> {
-        let result =
-            sqlx::query("DELETE FROM active_memory WHERE agent_id = ?")
-                .bind(agent_id)
-                .execute(self.pool)
-                .await?;
+        let result = sqlx::query("DELETE FROM active_memory WHERE agent_id = ?")
+            .bind(agent_id)
+            .execute(self.pool)
+            .await?;
 
         Ok(result.rows_affected())
     }

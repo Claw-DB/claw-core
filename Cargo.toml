@@ -6,14 +6,18 @@ rust-version = "1.75"
 description = "Embedded local database engine for ClawDB — an agent-native cognitive database"
 license = "MIT"
 repository = "https://github.com/Claw-DB/claw-core"
+documentation = "https://docs.rs/claw-core"
+readme       = "README.md"
 keywords = ["database", "sqlite", "embedded", "ai", "agent"]
-categories = ["database", "asynchronous"]
+categories = ["database", "asynchronous", "agent", "OpenClaw"]
+exclude      = ["target/", "benches/", ".github/", "tests/fixtures/"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 sqlx = { version = "0.7", features = ["runtime-tokio-rustls", "sqlite", "macros", "migrate"] }
+blake3 = "1"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -30,6 +34,15 @@ tempfile = "3"
 tokio-test = "0.4"
 criterion = { version = "0.5", features = ["async_tokio"] }
 
+[features]
+## Enable SQLCipher-based encryption at rest.
+## Requires linking against a SQLCipher build of SQLite (not bundled).
+encryption = []
+
 [[bench]]
 name = "core_bench"
+harness = false
+
+[[bench]]
+name = "engine_bench"
 harness = false
