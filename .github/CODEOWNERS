@@ -1,0 +1,14 @@
+# Global owners — all files not matched below
+* @Claw-DB/core-team
+
+# Core source code
+/src/ @Claw-DB/core-team
+
+# Database migrations
+/migrations/ @Claw-DB/core-team
+
+# CI and release infrastructure
+/.github/ @Claw-DB/core-team
+
+# Security policy
+/SECURITY.md @Claw-DB/core-team
