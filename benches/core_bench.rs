@@ -58,9 +58,7 @@ fn bench_get_memory_cached(c: &mut Criterion) {
     let rt = make_rt();
 
     let record = MemoryRecord::new("cached content", MemoryType::Semantic, vec![], None);
-    let id = rt
-        .block_on(engine.insert_memory(&record))
-        .expect("insert");
+    let id = rt.block_on(engine.insert_memory(&record)).expect("insert");
     rt.block_on(engine.get_memory(id)).expect("warm cache");
 
     let mut group = c.benchmark_group("reads");
@@ -130,8 +128,7 @@ fn bench_search_by_tag(c: &mut Criterion) {
             } else {
                 vec!["odd".to_string()]
             };
-            let r =
-                MemoryRecord::new(format!("record {i}"), MemoryType::Semantic, tags, None);
+            let r = MemoryRecord::new(format!("record {i}"), MemoryType::Semantic, tags, None);
             engine.insert_memory(&r).await.expect("insert");
         }
     });
@@ -194,12 +191,7 @@ fn bench_transaction_commit(c: &mut Criterion) {
             rt.block_on(async {
                 let mut tx = engine.transaction().await.expect("begin");
                 for _ in 0..10 {
-                    let r = MemoryRecord::new(
-                        "tx bench",
-                        MemoryType::Semantic,
-                        vec![],
-                        None,
-                    );
+                    let r = MemoryRecord::new("tx bench", MemoryType::Semantic, vec![], None);
                     tx.insert_memory(&r).await.expect("insert");
                 }
                 tx.commit().await.expect("commit");
