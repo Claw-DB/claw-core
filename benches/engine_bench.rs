@@ -1,6 +1,5 @@
 use claw_core::{ClawConfig, ClawEngine, ListOptions, MemoryRecord, MemoryType};
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use std::path::PathBuf;
 use tempfile::TempDir;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
