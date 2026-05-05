@@ -1,22 +1,27 @@
-use claw_core::{ClawConfig, ClawEngine, ListOptions, MemoryRecord, MemoryType};
-use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use std::sync::Arc;
+
+use claw_core::{ClawConfig, ClawEngine, MemoryRecord, MemoryType};
+use criterion::{criterion_group, criterion_main, Criterion};
 use tempfile::TempDir;
+use uuid::Uuid;
 
-// ── helpers ──────────────────────────────────────────────────────────────────
-
-async fn make_engine(dir: &TempDir) -> ClawEngine {
-    let config = ClawConfig::builder()
-        .db_path(dir.path().join("bench.db").to_str().unwrap())
-        .build()
-        .unwrap();
-    ClawEngine::open(config).await.unwrap()
+async fn make_engine_with_paths(
+    db_path: &std::path::Path,
+    snapshot_dir: Option<&std::path::Path>,
+) -> ClawEngine {
+    let mut builder = ClawConfig::builder().db_path(db_path);
+    if let Some(dir) = snapshot_dir {
+        builder = builder.snapshot_dir(dir);
+    }
+    let config = builder.build().expect("config");
+    ClawEngine::open(config).await.expect("engine")
 }
 
-fn make_record(i: usize, tag: &str) -> MemoryRecord {
+fn make_record(i: usize, tags: Vec<String>) -> MemoryRecord {
     MemoryRecord::new(
-        &format!("memory record number {i} about {tag}"),
+        format!("memory {i} contains test query and benchmark content"),
         MemoryType::Semantic,
-        vec![tag.to_string()],
+        tags,
         None,
     )
 }
@@ -25,183 +30,192 @@ fn rt() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .unwrap()
+        .expect("runtime")
 }
 
-// ── FTS search at varying corpus sizes ───────────────────────────────────────
-
-fn bench_fts_search(c: &mut Criterion) {
-    let mut group = c.benchmark_group("fts_search");
-    for &n in &[1_000usize, 10_000, 100_000] {
-        group.throughput(Throughput::Elements(1));
-        group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, &n| {
-            let rt = rt();
-            let dir = TempDir::new().unwrap();
-            rt.block_on(async {
-                let engine = make_engine(&dir).await;
-                for i in 0..n {
-                    let r = make_record(i, "benchmark");
-                    engine.insert_memory(&r).await.unwrap();
-                }
-                b.to_async(&rt).iter(|| engine.fts_search("benchmark"));
-            });
-        });
-    }
-    group.finish();
+fn seed_records(rt: &tokio::runtime::Runtime, engine: &ClawEngine, n: usize) {
+    rt.block_on(async {
+        for i in 0..n {
+            let record = make_record(i, vec!["bench-tag".to_string()]);
+            engine.insert_memory(&record).await.expect("insert");
+        }
+    });
 }
 
-// ── Tag search at 10k records ─────────────────────────────────────────────────
-
-fn bench_tag_search(c: &mut Criterion) {
+fn bench_fts_search_1k(c: &mut Criterion) {
     let rt = rt();
-    let dir = TempDir::new().unwrap();
-    let engine = rt.block_on(async {
-        let engine = make_engine(&dir).await;
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("fts_1k.db");
+    let engine = rt.block_on(make_engine_with_paths(&db_path, None));
+    seed_records(&rt, &engine, 1_000);
+
+    c.bench_function("bench_fts_search_1k", |b| {
+        b.to_async(&rt).iter(|| engine.fts_search("test query"));
+    });
+}
+
+fn bench_fts_search_10k(c: &mut Criterion) {
+    let rt = rt();
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("fts_10k.db");
+    let engine = rt.block_on(make_engine_with_paths(&db_path, None));
+    seed_records(&rt, &engine, 10_000);
+
+    c.bench_function("bench_fts_search_10k", |b| {
+        b.to_async(&rt).iter(|| engine.fts_search("test query"));
+    });
+}
+
+fn bench_fts_search_100k(c: &mut Criterion) {
+    let rt = rt();
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("fts_100k.db");
+    let engine = rt.block_on(make_engine_with_paths(&db_path, None));
+    seed_records(&rt, &engine, 100_000);
+
+    c.bench_function("bench_fts_search_100k", |b| {
+        b.to_async(&rt).iter(|| engine.fts_search("test query"));
+    });
+}
+
+fn bench_tag_search_10k(c: &mut Criterion) {
+    let rt = rt();
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tag_10k.db");
+    let engine = rt.block_on(make_engine_with_paths(&db_path, None));
+
+    rt.block_on(async {
         for i in 0..10_000 {
-            let tag = if i % 2 == 0 { "even" } else { "odd" };
-            let r = make_record(i, tag);
-            engine.insert_memory(&r).await.unwrap();
+            let tags = vec![
+                "t1".to_string(),
+                "t2".to_string(),
+                "t3".to_string(),
+                "t4".to_string(),
+                if i % 3 == 0 {
+                    "needle".to_string()
+                } else {
+                    "other".to_string()
+                },
+            ];
+            let record = make_record(i, tags);
+            engine.insert_memory(&record).await.expect("insert");
         }
-        engine
     });
 
-    c.bench_function("tag_search_10k", |b| {
-        b.to_async(&rt).iter(|| engine.search_by_tag("even"));
+    c.bench_function("bench_tag_search_10k", |b| {
+        b.to_async(&rt)
+            .iter(|| engine.search_by_tag_paginated("needle", 200, 0));
     });
 }
 
-// ── Cache hit vs miss latency ─────────────────────────────────────────────────
-
-fn bench_cache(c: &mut Criterion) {
+fn bench_cache_hit(c: &mut Criterion) {
     let rt = rt();
-    let dir = TempDir::new().unwrap();
-    let (engine, warm_id) = rt.block_on(async {
-        let engine = make_engine(&dir).await;
-        let r = make_record(0, "cache-test");
-        let id = engine.insert_memory(&r).await.unwrap();
-        // Warm the cache.
-        engine.get_memory(id).await.unwrap();
-        (engine, id)
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("cache_hit.db");
+    let engine = rt.block_on(make_engine_with_paths(&db_path, None));
+
+    let ids: Vec<Uuid> = rt.block_on(async {
+        let mut out = Vec::with_capacity(100);
+        for i in 0..100 {
+            let record = make_record(i, vec!["cache-hit".to_string()]);
+            let id = record.id;
+            engine.insert_memory(&record).await.expect("insert");
+            out.push(id);
+        }
+        for id in &out {
+            let _ = engine.get_memory(*id).await.expect("warm");
+        }
+        out
     });
 
-    let mut group = c.benchmark_group("cache");
-    group.bench_function("hit", |b| {
-        b.to_async(&rt).iter(|| engine.get_memory(warm_id));
-    });
-    group.bench_function("miss", |b| {
-        // Insert a new record on each iteration so we never hit the cache.
+    c.bench_function("bench_cache_hit", |b| {
         b.to_async(&rt).iter(|| async {
-            let r = make_record(99999, "miss");
-            let id = engine.insert_memory(&r).await.unwrap();
-            // Invalidate so the next call goes to disk.
-            engine.update_memory(id, "updated").await.unwrap();
-            engine.get_memory(id).await.unwrap()
+            for id in &ids {
+                let _ = engine.get_memory(*id).await.expect("hit");
+            }
         });
     });
-    group.finish();
 }
 
-// ── Snapshot creation time ────────────────────────────────────────────────────
-
-fn bench_snapshot(c: &mut Criterion) {
+fn bench_cache_miss(c: &mut Criterion) {
     let rt = rt();
-    let dir = TempDir::new().unwrap();
-    let snap_dir = TempDir::new().unwrap();
-    let engine = rt.block_on(async {
-        let config = ClawConfig::builder()
-            .db_path(dir.path().join("bench.db").to_str().unwrap())
-            .snapshot_dir(snap_dir.path().to_str().unwrap())
-            .build()
-            .unwrap();
-        let engine = ClawEngine::open(config).await.unwrap();
-        for i in 0..1_000 {
-            let r = make_record(i, "snap");
-            engine.insert_memory(&r).await.unwrap();
-        }
-        engine
-    });
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("cache_miss.db");
+    let engine = rt.block_on(make_engine_with_paths(&db_path, None));
 
-    c.bench_function("snapshot_create_1k", |b| {
-        b.to_async(&rt).iter(|| engine.snapshot_create());
+    let miss_ids: Vec<Uuid> = (0..100).map(|_| Uuid::new_v4()).collect();
+    c.bench_function("bench_cache_miss", |b| {
+        b.to_async(&rt).iter(|| async {
+            for id in &miss_ids {
+                let _ = engine.get_memory(*id).await;
+            }
+        });
     });
 }
 
-// ── Concurrent insert throughput (4 writers) ──────────────────────────────────
+fn bench_snapshot_10k(c: &mut Criterion) {
+    let rt = rt();
+    let dir = TempDir::new().expect("tempdir");
+    let snapshot_dir = TempDir::new().expect("snapshot-dir");
+    let db_path = dir.path().join("snapshot_10k.db");
+    let engine = rt.block_on(make_engine_with_paths(&db_path, Some(snapshot_dir.path())));
+    seed_records(&rt, &engine, 10_000);
 
-fn bench_concurrent_insert(c: &mut Criterion) {
+    c.bench_function("bench_snapshot_10k", |b| {
+        b.to_async(&rt).iter(|| engine.snapshot());
+    });
+}
+
+fn bench_concurrent_write_4(c: &mut Criterion) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
         .build()
-        .unwrap();
-    let dir = TempDir::new().unwrap();
-    let db_path = dir.path().join("concurrent.db");
-    let engine = std::sync::Arc::new(rt.block_on(async {
-        let config = ClawConfig::builder()
-            .db_path(db_path.to_str().unwrap())
+        .expect("runtime");
+
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("concurrent_4.db");
+    let engine = Arc::new(rt.block_on(async {
+        let cfg = ClawConfig::builder()
+            .db_path(&db_path)
             .max_connections(8)
             .build()
-            .unwrap();
-        ClawEngine::open(config).await.unwrap()
+            .expect("config");
+        ClawEngine::open(cfg).await.expect("engine")
     }));
 
-    c.bench_function("concurrent_insert_4_writers", |b| {
+    c.bench_function("bench_concurrent_write_4", |b| {
         b.to_async(&rt).iter(|| {
-            let engine = engine.clone();
+            let engine = Arc::clone(&engine);
             async move {
-                let handles: Vec<_> = (0..4)
-                    .map(|writer| {
-                        let engine = engine.clone();
-                        tokio::spawn(async move {
-                            for i in 0..25 {
-                                let r = make_record(writer * 1000 + i, "concurrent");
-                                engine.insert_memory(&r).await.unwrap();
-                            }
-                        })
-                    })
-                    .collect();
-                for h in handles {
-                    h.await.unwrap();
+                let mut handles = Vec::new();
+                for writer in 0..4 {
+                    let engine = Arc::clone(&engine);
+                    handles.push(tokio::spawn(async move {
+                        for i in 0..250 {
+                            let idx = writer * 10_000 + i;
+                            let record = make_record(idx, vec!["concurrent".to_string()]);
+                            engine.insert_memory(&record).await.expect("insert");
+                        }
+                    }));
+                }
+                for handle in handles {
+                    handle.await.expect("task");
                 }
             }
         });
     });
 }
 
-// ── Pagination benchmark ──────────────────────────────────────────────────────
-
-fn bench_pagination(c: &mut Criterion) {
-    let rt = rt();
-    let dir = TempDir::new().unwrap();
-    let engine = rt.block_on(async {
-        let engine = make_engine(&dir).await;
-        for i in 0..5_000 {
-            let r = make_record(i, "page");
-            engine.insert_memory(&r).await.unwrap();
-        }
-        engine
-    });
-
-    c.bench_function("list_paginated_p1_limit50", |b| {
-        b.to_async(&rt).iter(|| {
-            engine.list_memories_paginated(
-                None,
-                ListOptions {
-                    limit: 50,
-                    cursor: None,
-                },
-            )
-        });
-    });
-}
-
 criterion_group!(
     benches,
-    bench_fts_search,
-    bench_tag_search,
-    bench_cache,
-    bench_snapshot,
-    bench_concurrent_insert,
-    bench_pagination,
+    bench_fts_search_1k,
+    bench_fts_search_10k,
+    bench_fts_search_100k,
+    bench_tag_search_10k,
+    bench_cache_hit,
+    bench_cache_miss,
+    bench_snapshot_10k,
+    bench_concurrent_write_4
 );
 criterion_main!(benches);

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use crate::error::{ClawError, ClawResult};
+use crate::store::memory::{ListOptions, ListPage};
 
 /// A session lifecycle record stored in the `sessions` table.
 ///
@@ -160,15 +161,8 @@ impl<'a> SessionLifecycleStore<'a> {
     /// # Errors
     ///
     /// Returns a [`ClawError`] if the query fails.
-    pub async fn list_paginated(
-        &self,
-        opts: &crate::store::memory::ListOptions,
-    ) -> ClawResult<(Vec<Session>, Option<String>)> {
-        let limit = if opts.limit == 0 {
-            i64::MAX
-        } else {
-            opts.limit as i64
-        };
+    pub async fn list_paginated(&self, opts: &ListOptions) -> ClawResult<ListPage<Session>> {
+        let limit = opts.validated_limit() as i64;
         let fetch = limit.saturating_add(1);
 
         let rows: Vec<(String, String, Option<String>)> = match &opts.cursor {
@@ -229,6 +223,9 @@ impl<'a> SessionLifecycleStore<'a> {
         } else {
             None
         };
-        Ok((sessions, next_cursor))
+        Ok(ListPage {
+            items: sessions,
+            next_cursor,
+        })
     }
 }

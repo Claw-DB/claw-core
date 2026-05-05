@@ -21,6 +21,8 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "encryption")]
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::error::{ClawError, ClawResult};
 
@@ -50,28 +52,40 @@ impl std::fmt::Display for JournalMode {
 ///
 /// Construct via [`ClawConfig::builder()`] to ensure all values are validated
 /// before use.
+#[cfg_attr(feature = "encryption", derive(Zeroize, ZeroizeOnDrop))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClawConfig {
     /// Path to the SQLite database file.
+    #[cfg_attr(feature = "encryption", zeroize(skip))]
     pub db_path: PathBuf,
 
     /// Maximum number of connections in the SQLx connection pool.
+    #[cfg_attr(feature = "encryption", zeroize(skip))]
     pub max_connections: u32,
 
     /// Whether WAL mode is enabled on the SQLite connection.
+    #[cfg_attr(feature = "encryption", zeroize(skip))]
     pub wal_enabled: bool,
 
     /// Maximum in-memory cache size in mebibytes.
+    #[cfg_attr(feature = "encryption", zeroize(skip))]
     pub cache_size_mb: usize,
 
     /// Whether pending migrations are applied automatically on engine startup.
+    #[cfg_attr(feature = "encryption", zeroize(skip))]
     pub auto_migrate: bool,
 
     /// Directory where snapshots are stored. `None` disables snapshot support.
+    #[cfg_attr(feature = "encryption", zeroize(skip))]
     pub snapshot_dir: Option<PathBuf>,
 
     /// SQLite journal mode.
+    #[cfg_attr(feature = "encryption", zeroize(skip))]
     pub journal_mode: JournalMode,
+
+    /// Logical workspace identifier used for tracing fields.
+    #[cfg_attr(feature = "encryption", zeroize(skip))]
+    pub workspace_id: String,
 
     /// 32-byte AES key used for SQLCipher encryption at rest.
     ///
@@ -97,6 +111,7 @@ impl Default for ClawConfig {
             auto_migrate: true,
             snapshot_dir: None,
             journal_mode: JournalMode::WAL,
+            workspace_id: "default".to_string(),
             #[cfg(feature = "encryption")]
             encryption_key: None,
         }
@@ -124,6 +139,7 @@ pub struct ClawConfigBuilder {
     auto_migrate: bool,
     snapshot_dir: Option<PathBuf>,
     journal_mode: JournalMode,
+    workspace_id: String,
     #[cfg(feature = "encryption")]
     encryption_key: Option<[u8; 32]>,
 }
@@ -132,13 +148,14 @@ impl Default for ClawConfigBuilder {
     fn default() -> Self {
         let defaults = ClawConfig::default();
         ClawConfigBuilder {
-            db_path: Some(defaults.db_path),
+            db_path: Some(defaults.db_path.clone()),
             max_connections: defaults.max_connections,
             wal_enabled: defaults.wal_enabled,
             cache_size_mb: defaults.cache_size_mb,
             auto_migrate: defaults.auto_migrate,
-            snapshot_dir: defaults.snapshot_dir,
-            journal_mode: defaults.journal_mode,
+            snapshot_dir: defaults.snapshot_dir.clone(),
+            journal_mode: defaults.journal_mode.clone(),
+            workspace_id: defaults.workspace_id.clone(),
             #[cfg(feature = "encryption")]
             encryption_key: None,
         }
@@ -185,6 +202,12 @@ impl ClawConfigBuilder {
     /// Set the SQLite journal mode.
     pub fn journal_mode(mut self, mode: JournalMode) -> Self {
         self.journal_mode = mode;
+        self
+    }
+
+    /// Set the logical workspace identifier for tracing instrumentation.
+    pub fn workspace_id(mut self, workspace_id: impl Into<String>) -> Self {
+        self.workspace_id = workspace_id.into();
         self
     }
 
@@ -244,6 +267,7 @@ impl ClawConfigBuilder {
             auto_migrate: self.auto_migrate,
             snapshot_dir: self.snapshot_dir,
             journal_mode: self.journal_mode,
+            workspace_id: self.workspace_id,
             #[cfg(feature = "encryption")]
             encryption_key: self.encryption_key,
         })
@@ -262,6 +286,7 @@ mod tests {
         assert_eq!(config.cache_size_mb, 64);
         assert!(config.auto_migrate);
         assert_eq!(config.journal_mode, JournalMode::WAL);
+        assert_eq!(config.workspace_id, "default");
         assert!(config.snapshot_dir.is_none());
     }
 
@@ -347,6 +372,7 @@ mod tests {
             .auto_migrate(false)
             .snapshot_dir(snap_dir.clone())
             .journal_mode(JournalMode::Truncate)
+            .workspace_id("ws-a")
             .build()
             .unwrap();
 
@@ -356,6 +382,7 @@ mod tests {
         assert!(!config.auto_migrate);
         assert_eq!(config.snapshot_dir, Some(snap_dir));
         assert_eq!(config.journal_mode, JournalMode::Truncate);
+        assert_eq!(config.workspace_id, "ws-a");
     }
 
     #[test]
@@ -369,5 +396,6 @@ mod tests {
         assert_eq!(config.db_path, restored.db_path);
         assert_eq!(config.max_connections, restored.max_connections);
         assert_eq!(config.journal_mode, restored.journal_mode);
+        assert_eq!(config.workspace_id, restored.workspace_id);
     }
 }

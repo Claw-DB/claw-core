@@ -47,6 +47,10 @@ pub enum ClawError {
     #[error("snapshot error: {0}")]
     Snapshot(String),
 
+    /// Snapshot checksum verification failed.
+    #[error("snapshot corrupt: {0}")]
+    SnapshotCorrupt(String),
+
     /// A transaction operation failed.
     #[error("transaction error: {0}")]
     Transaction(String),

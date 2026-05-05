@@ -10,6 +10,12 @@
 //! includes WAL journaling, migrations, LRU caching, FTS5 full-text search,
 //! transactions, and snapshot/restore support.
 //!
+//! ## Encryption Feature
+//!
+//! Optional encryption-at-rest is available behind the `encryption` Cargo
+//! feature. This requires a SQLCipher build of SQLite. The default build path
+//! remains unencrypted and unchanged unless the feature is explicitly enabled.
+//!
 //! ## Quick start
 //!
 //! ```rust,no_run
@@ -70,11 +76,11 @@ pub use config::{ClawConfig, ClawConfigBuilder, JournalMode};
 pub use engine::{ClawEngine, ClawStats, DbStats};
 pub use error::{ClawError, ClawResult};
 pub use journal::{CheckpointMode, CheckpointResult};
-pub use snapshot::{SnapshotManifest, SnapshotMeta, Snapshotter};
-pub use store::memory::{ListOptions, MemoryRecord, MemoryType};
+pub use snapshot::{SnapshotManifest, SnapshotMeta};
+pub use store::memory::{ListOptions, ListPage, MemoryRecord, MemoryType};
 pub use store::session_lifecycle::Session;
 pub use store::tool_output::ToolOutputRecord as ToolOutput;
-pub use transaction::{CacheOp, CacheRecord, ClawTransaction, StagedOp};
+pub use transaction::{CacheOp, CacheRecord, ClawTransaction, StagedMemoryOp};
 
 /// The claw-core prelude — import this for the most commonly used types.
 ///

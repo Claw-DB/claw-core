@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use claw_core::prelude::*;
-use claw_core::{ClawConfig, JournalMode, MemoryRecord, MemoryType, Snapshotter, ToolOutput};
+use claw_core::{ClawConfig, MemoryRecord, MemoryType, ToolOutput};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -208,7 +208,7 @@ async fn session_lifecycle() {
     let ended = engine.get_session(&sid).await.expect("get ended");
     assert!(ended.ended_at.is_some());
 
-    let sessions = engine.list_sessions().await.expect("list");
+    let sessions = engine.list_sessions(None).await.expect("list").items;
     assert!(!sessions.is_empty());
     assert!(sessions.iter().any(|s| s.id == sid));
 
@@ -303,12 +303,9 @@ async fn snapshot_create_and_restore() {
         .db_path(&db_path)
         .cache_size_mb(1)
         .snapshot_dir(&snap_dir)
-        // Use DELETE journal mode for reliable file-copy snapshots (WAL sidecars
-        // can contain unflushed data that a plain file copy would miss).
-        .journal_mode(JournalMode::Delete)
         .build()
         .expect("config");
-    let engine = ClawEngine::open(config.clone()).await.expect("open");
+    let mut engine = ClawEngine::open(config.clone()).await.expect("open");
 
     let record = MemoryRecord::new("original content", MemoryType::Semantic, vec![], None);
     let id = engine.insert_memory(&record).await.expect("insert");
@@ -323,16 +320,12 @@ async fn snapshot_create_and_restore() {
     let mutated = engine.get_memory(id).await.expect("get mutated");
     assert_eq!(mutated.content, "mutated content");
 
-    engine.close().await;
+    engine.restore(&meta.path).await.expect("restore");
 
-    let snapshotter = Snapshotter::new(&snap_dir).expect("snapshotter");
-    snapshotter.restore(&meta.path, &db_path).expect("restore");
-
-    let engine2 = ClawEngine::open(config).await.expect("reopen");
-    let restored = engine2.get_memory(id).await.expect("get restored");
+    let restored = engine.get_memory(id).await.expect("get restored");
     assert_eq!(restored.content, "original content");
 
-    engine2.close().await;
+    engine.close().await;
 }
 
 // ── 13. cache_stats_after_ops ────────────────────────────────────────────────

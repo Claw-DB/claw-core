@@ -1,6 +1,6 @@
 [package]
 name = "claw-core"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 rust-version = "1.75"
 description = "Embedded local database engine for ClawDB — an agent-native cognitive database"
@@ -28,6 +28,8 @@ uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 async-trait = "0.1"
 dirs = "6"
+zeroize = { version = "1", features = ["derive"], optional = true }
+sqlcipher = { package = "libsqlite3-sys", version = "0.30", features = ["bundled-sqlcipher"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"
@@ -37,7 +39,7 @@ criterion = { version = "0.8", features = ["async_tokio"] }
 [features]
 ## Enable SQLCipher-based encryption at rest.
 ## Requires linking against a SQLCipher build of SQLite (not bundled).
-encryption = []
+encryption = ["sqlcipher", "zeroize"]
 
 [[bench]]
 name = "core_bench"

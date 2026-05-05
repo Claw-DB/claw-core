@@ -39,6 +39,15 @@ repository.  Issues in transitive dependencies should be reported to the
 upstream maintainer; if the issue prevents a safe upgrade please also notify
 us so we can assist with the coordination.
 
+## Data protection note
+
+By default, `claw-core` database files are **not encrypted at rest**. Optional
+encryption is available only when the `encryption` feature is explicitly
+enabled and SQLCipher is correctly configured.
+
+Filesystem ownership, access controls, and host-level disk protections are the
+caller's responsibility.
+
 ## Out of scope
 
 - Vulnerabilities that require physical access to the host machine.

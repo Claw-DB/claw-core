@@ -11,41 +11,43 @@ use uuid::Uuid;
 
 use crate::error::{ClawError, ClawResult};
 
-// ── ListOptions ──────────────────────────────────────────────────────────────
-
 /// Options controlling pagination for list queries.
 ///
-/// Use with [`crate::ClawEngine::list_memories_paginated`] and
-/// [`crate::ClawEngine::list_sessions_paginated`].
-///
-/// # Example
-///
-/// ```rust
-/// use claw_core::ListOptions;
-/// // First page — 50 results.
-/// let opts = ListOptions { limit: 50, cursor: None };
-/// // Subsequent page — pass the cursor returned from the previous call.
-/// let opts2 = ListOptions { limit: 50, cursor: Some("some-uuid".to_string()) };
-/// ```
-#[derive(Debug, Clone, Default)]
+/// `limit` defaults to `50` and is clamped to a maximum of `1000`.
+#[derive(Debug, Clone)]
 pub struct ListOptions {
-    /// Maximum number of items to return. `0` is treated as "no limit".
-    pub limit: usize,
-    /// Opaque cursor returned by the previous call.  `None` starts from the
-    /// beginning.  The cursor value is the `id` of the last record on the
-    /// previous page.
+    /// Maximum number of items to return.
+    pub limit: u32,
+    /// Opaque cursor returned by the previous call.
     pub cursor: Option<String>,
 }
 
+impl Default for ListOptions {
+    fn default() -> Self {
+        Self {
+            limit: 50,
+            cursor: None,
+        }
+    }
+}
+
+impl ListOptions {
+    /// Return the validated page size.
+    pub fn validated_limit(&self) -> u32 {
+        self.limit.clamp(1, 1000)
+    }
+}
+
+/// A page of list results with an optional continuation cursor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListPage<T> {
+    /// Page items.
+    pub items: Vec<T>,
+    /// Cursor to request the next page, if any.
+    pub next_cursor: Option<String>,
+}
+
 /// The logical classification of a memory record.
-///
-/// # Example
-///
-/// ```rust
-/// use claw_core::MemoryType;
-/// let mt = MemoryType::Semantic;
-/// assert_eq!(mt.as_str(), "semantic");
-/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MemoryType {
     /// Factual world knowledge (e.g. "Paris is the capital of France").
@@ -93,22 +95,6 @@ impl std::str::FromStr for MemoryType {
 }
 
 /// A persistent memory record stored in the `memories` table.
-///
-/// Create new records with [`MemoryRecord::new`], which auto-generates a UUID
-/// and timestamps. Persist them with [`crate::ClawEngine::insert_memory`].
-///
-/// # Example
-///
-/// ```rust
-/// use claw_core::{MemoryRecord, MemoryType};
-/// let r = MemoryRecord::new(
-///     "Paris is the capital of France",
-///     MemoryType::Semantic,
-///     vec!["geography".to_string()],
-///     None,
-/// );
-/// assert_eq!(r.memory_type, MemoryType::Semantic);
-/// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryRecord {
     /// Unique record identifier.
@@ -128,17 +114,7 @@ pub struct MemoryRecord {
 }
 
 impl MemoryRecord {
-    /// Create a new [`MemoryRecord`] with a freshly generated UUID and current
-    /// UTC timestamps.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// use claw_core::{MemoryRecord, MemoryType};
-    /// let r = MemoryRecord::new("hello", MemoryType::Working, vec![], None);
-    /// assert_eq!(r.content, "hello");
-    /// assert!(r.ttl_seconds.is_none());
-    /// ```
+    /// Create a new [`MemoryRecord`] with a fresh UUID and current UTC timestamps.
     pub fn new(
         content: impl Into<String>,
         memory_type: MemoryType,
@@ -159,8 +135,6 @@ impl MemoryRecord {
 }
 
 /// Data-access object for the `memories` and `memories_fts` tables.
-///
-/// Obtain an instance via [`MemoryStore::new`], passing a shared [`SqlitePool`].
 #[derive(Debug)]
 pub struct MemoryStore<'a> {
     pool: &'a SqlitePool,
@@ -174,14 +148,11 @@ impl<'a> MemoryStore<'a> {
 
     /// Insert a new [`MemoryRecord`] into the database.
     ///
-    /// Both the `memories` table and the `memories_fts` FTS5 index are updated
-    /// together.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`ClawError`] if the SQL execution or serialization fails.
+    /// The write is atomic across `memories`, `memories_fts`, and `memory_tags`.
     pub async fn insert(&self, record: &MemoryRecord) -> ClawResult<()> {
         let tags = serde_json::to_string(&record.tags)?;
+        let mut tx = self.pool.begin().await?;
+
         sqlx::query(
             "INSERT INTO memories \
              (id, content, memory_type, tags, ttl_seconds, created_at, updated_at) \
@@ -194,37 +165,35 @@ impl<'a> MemoryStore<'a> {
         .bind(record.ttl_seconds.map(|s| s as i64))
         .bind(record.created_at.to_rfc3339())
         .bind(record.updated_at.to_rfc3339())
-        .execute(self.pool)
+        .execute(&mut *tx)
         .await?;
 
-        sqlx::query("INSERT INTO memories_fts(id, content) VALUES (?, ?)")
-            .bind(record.id.to_string())
-            .bind(&record.content)
-            .execute(self.pool)
-            .await?;
+        sqlx::query(
+            "INSERT INTO memories_fts(rowid, content) \
+               VALUES (last_insert_rowid(), ?)",
+        )
+        .bind(&record.content)
+        .execute(&mut *tx)
+        .await?;
 
-        // Populate the normalised tag index (migration 0003).
         for tag in &record.tags {
-            sqlx::query("INSERT OR IGNORE INTO memory_tags(memory_id, tag) VALUES (?, ?)")
+            sqlx::query("INSERT OR REPLACE INTO memory_tags(memory_id, tag) VALUES (?, ?)")
                 .bind(record.id.to_string())
                 .bind(tag)
-                .execute(self.pool)
+                .execute(&mut *tx)
                 .await?;
         }
 
+        tx.commit().await?;
         Ok(())
     }
 
     /// Fetch a [`MemoryRecord`] by its `id`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ClawError::NotFound`] if no record with the given `id` exists.
     pub async fn get(&self, id: Uuid) -> ClawResult<MemoryRecord> {
         let row =
             sqlx::query_as::<_, (String, String, String, String, Option<i64>, String, String)>(
                 "SELECT id, content, memory_type, tags, ttl_seconds, created_at, updated_at \
-             FROM memories WHERE id = ?",
+                 FROM memories WHERE id = ?",
             )
             .bind(id.to_string())
             .fetch_optional(self.pool)
@@ -240,20 +209,20 @@ impl<'a> MemoryStore<'a> {
 
     /// Update the `content` and `updated_at` of a [`MemoryRecord`].
     ///
-    /// # Errors
-    ///
-    /// Returns [`ClawError::NotFound`] if no record with the given `id` exists.
+    /// The write is atomic across `memories` and `memories_fts`.
     pub async fn update_content(
         &self,
         id: Uuid,
         content: &str,
         updated_at: DateTime<Utc>,
     ) -> ClawResult<()> {
+        let mut tx = self.pool.begin().await?;
+
         let affected = sqlx::query("UPDATE memories SET content = ?, updated_at = ? WHERE id = ?")
             .bind(content)
             .bind(updated_at.to_rfc3339())
             .bind(id.to_string())
-            .execute(self.pool)
+            .execute(&mut *tx)
             .await?
             .rows_affected();
 
@@ -264,24 +233,42 @@ impl<'a> MemoryStore<'a> {
             });
         }
 
-        sqlx::query("UPDATE memories_fts SET content = ? WHERE id = ?")
-            .bind(content)
-            .bind(id.to_string())
-            .execute(self.pool)
-            .await?;
+        sqlx::query(
+            "DELETE FROM memories_fts WHERE rowid = (SELECT rowid FROM memories WHERE id = ?)",
+        )
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
 
+        sqlx::query(
+            "INSERT INTO memories_fts(rowid, content) \
+             VALUES ((SELECT rowid FROM memories WHERE id = ?), ?)",
+        )
+        .bind(id.to_string())
+        .bind(content)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
         Ok(())
     }
 
     /// Delete a [`MemoryRecord`] by its `id`.
     ///
-    /// # Errors
-    ///
-    /// Returns [`ClawError::NotFound`] if no record with the given `id` exists.
+    /// `memory_tags` rows are removed by `ON DELETE CASCADE`.
     pub async fn delete(&self, id: Uuid) -> ClawResult<()> {
+        let mut tx = self.pool.begin().await?;
+
+        sqlx::query(
+            "DELETE FROM memories_fts WHERE rowid = (SELECT rowid FROM memories WHERE id = ?)",
+        )
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
+
         let affected = sqlx::query("DELETE FROM memories WHERE id = ?")
             .bind(id.to_string())
-            .execute(self.pool)
+            .execute(&mut *tx)
             .await?
             .rows_affected();
 
@@ -292,40 +279,25 @@ impl<'a> MemoryStore<'a> {
             });
         }
 
-        sqlx::query("DELETE FROM memory_tags WHERE memory_id = ?")
-            .bind(id.to_string())
-            .execute(self.pool)
-            .await?;
-
-        sqlx::query("DELETE FROM memories_fts WHERE id = ?")
-            .bind(id.to_string())
-            .execute(self.pool)
-            .await?;
-
+        tx.commit().await?;
         Ok(())
     }
 
     /// List all [`MemoryRecord`]s, optionally filtered by [`MemoryType`].
-    ///
-    /// Results are ordered by `created_at` ascending.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`ClawError`] if the query fails.
     pub async fn list(&self, type_filter: Option<&MemoryType>) -> ClawResult<Vec<MemoryRecord>> {
         #[allow(clippy::type_complexity)]
         let rows: Vec<(String, String, String, String, Option<i64>, String, String)> =
             match type_filter {
                 Some(mt) => sqlx::query_as(
                     "SELECT id, content, memory_type, tags, ttl_seconds, created_at, updated_at \
-                     FROM memories WHERE memory_type = ? ORDER BY created_at ASC",
+                     FROM memories WHERE memory_type = ? ORDER BY created_at DESC, id DESC",
                 )
                 .bind(mt.as_str())
                 .fetch_all(self.pool)
                 .await?,
                 None => sqlx::query_as(
                     "SELECT id, content, memory_type, tags, ttl_seconds, created_at, updated_at \
-                     FROM memories ORDER BY created_at ASC",
+                     FROM memories ORDER BY created_at DESC, id DESC",
                 )
                 .fetch_all(self.pool)
                 .await?,
@@ -334,26 +306,26 @@ impl<'a> MemoryStore<'a> {
         rows.into_iter().map(Self::row_to_record).collect()
     }
 
-    /// Search for records whose tag list contains `tag`.
-    ///
-    /// Uses the normalised `memory_tags` index (O(log n)) rather than a
-    /// full-table LIKE scan.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`ClawError`] if the query fails.
-    pub async fn search_by_tag(&self, tag: &str) -> ClawResult<Vec<MemoryRecord>> {
+    /// Search by exact tag using the indexed `memory_tags` table.
+    pub async fn search_by_tag(
+        &self,
+        tag: &str,
+        limit: u32,
+        offset: u32,
+    ) -> ClawResult<Vec<MemoryRecord>> {
         #[allow(clippy::type_complexity)]
         let rows: Vec<(String, String, String, String, Option<i64>, String, String)> =
             sqlx::query_as(
                 "SELECT m.id, m.content, m.memory_type, m.tags, m.ttl_seconds, \
                         m.created_at, m.updated_at \
                  FROM memories m \
-                 JOIN memory_tags mt ON mt.memory_id = m.id \
-                 WHERE mt.tag = ? \
-                 ORDER BY m.created_at ASC",
+                 JOIN memory_tags t ON m.id = t.memory_id \
+                 WHERE t.tag = ? \
+                 ORDER BY m.created_at DESC LIMIT ? OFFSET ?",
             )
             .bind(tag)
+            .bind(limit as i64)
+            .bind(offset as i64)
             .fetch_all(self.pool)
             .await?;
 
@@ -361,156 +333,100 @@ impl<'a> MemoryStore<'a> {
     }
 
     /// List memories with keyset pagination.
-    ///
-    /// Returns up to `opts.limit` records (or all if `limit == 0`) plus an
-    /// optional cursor for the next page.  The cursor is the `id` of the last
-    /// returned record; pass it back as `opts.cursor` to continue iterating.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`ClawError`] if the query fails.
     pub async fn list_paginated(
         &self,
         type_filter: Option<&MemoryType>,
         opts: &ListOptions,
-    ) -> ClawResult<(Vec<MemoryRecord>, Option<String>)> {
-        let limit = if opts.limit == 0 {
-            i64::MAX
-        } else {
-            opts.limit as i64
-        };
-        // Fetch one extra row to detect whether a next page exists.
+    ) -> ClawResult<ListPage<MemoryRecord>> {
+        let limit = opts.validated_limit() as i64;
         let fetch = limit.saturating_add(1);
 
         #[allow(clippy::type_complexity)]
         let rows: Vec<(String, String, String, String, Option<i64>, String, String)> =
             match (&opts.cursor, type_filter) {
-                (None, None) => {
-                    sqlx::query_as(
-                        "SELECT id, content, memory_type, tags, ttl_seconds, \
-                            created_at, updated_at \
-                     FROM memories \
-                     ORDER BY created_at ASC, id ASC \
-                     LIMIT ?",
-                    )
-                    .bind(fetch)
-                    .fetch_all(self.pool)
-                    .await?
-                }
-                (None, Some(mt)) => {
-                    sqlx::query_as(
-                        "SELECT id, content, memory_type, tags, ttl_seconds, \
-                            created_at, updated_at \
-                     FROM memories \
-                     WHERE memory_type = ? \
-                     ORDER BY created_at ASC, id ASC \
-                     LIMIT ?",
-                    )
-                    .bind(mt.as_str())
-                    .bind(fetch)
-                    .fetch_all(self.pool)
-                    .await?
-                }
-                (Some(cursor), None) => {
-                    sqlx::query_as(
-                        "SELECT id, content, memory_type, tags, ttl_seconds, \
-                            created_at, updated_at \
-                     FROM memories \
-                     WHERE (created_at, id) > \
-                         (SELECT created_at, id FROM memories WHERE id = ?) \
-                     ORDER BY created_at ASC, id ASC \
-                     LIMIT ?",
-                    )
-                    .bind(cursor)
-                    .bind(fetch)
-                    .fetch_all(self.pool)
-                    .await?
-                }
-                (Some(cursor), Some(mt)) => {
-                    sqlx::query_as(
-                        "SELECT id, content, memory_type, tags, ttl_seconds, \
-                            created_at, updated_at \
-                     FROM memories \
-                     WHERE memory_type = ? \
-                       AND (created_at, id) > \
-                           (SELECT created_at, id FROM memories WHERE id = ?) \
-                     ORDER BY created_at ASC, id ASC \
-                     LIMIT ?",
-                    )
-                    .bind(mt.as_str())
-                    .bind(cursor)
-                    .bind(fetch)
-                    .fetch_all(self.pool)
-                    .await?
-                }
+                (None, None) => sqlx::query_as(
+                    "SELECT id, content, memory_type, tags, ttl_seconds, created_at, updated_at \
+                         FROM memories ORDER BY created_at DESC, id DESC LIMIT ?",
+                )
+                .bind(fetch)
+                .fetch_all(self.pool)
+                .await?,
+                (None, Some(mt)) => sqlx::query_as(
+                    "SELECT id, content, memory_type, tags, ttl_seconds, created_at, updated_at \
+                         FROM memories WHERE memory_type = ? \
+                         ORDER BY created_at DESC, id DESC LIMIT ?",
+                )
+                .bind(mt.as_str())
+                .bind(fetch)
+                .fetch_all(self.pool)
+                .await?,
+                (Some(cursor), None) => sqlx::query_as(
+                    "SELECT id, content, memory_type, tags, ttl_seconds, created_at, updated_at \
+                         FROM memories \
+                         WHERE (created_at, id) < \
+                             (SELECT created_at, id FROM memories WHERE id = ?) \
+                         ORDER BY created_at DESC, id DESC LIMIT ?",
+                )
+                .bind(cursor)
+                .bind(fetch)
+                .fetch_all(self.pool)
+                .await?,
+                (Some(cursor), Some(mt)) => sqlx::query_as(
+                    "SELECT id, content, memory_type, tags, ttl_seconds, created_at, updated_at \
+                         FROM memories \
+                         WHERE memory_type = ? \
+                           AND (created_at, id) < \
+                               (SELECT created_at, id FROM memories WHERE id = ?) \
+                         ORDER BY created_at DESC, id DESC LIMIT ?",
+                )
+                .bind(mt.as_str())
+                .bind(cursor)
+                .bind(fetch)
+                .fetch_all(self.pool)
+                .await?,
             };
 
         let has_more = rows.len() as i64 > limit;
-        let page = if has_more {
+        let page_rows = if has_more {
             &rows[..limit as usize]
         } else {
             rows.as_slice()
         };
 
-        let records: Vec<MemoryRecord> = page
+        let items = page_rows
             .iter()
             .cloned()
             .map(Self::row_to_record)
-            .collect::<ClawResult<_>>()?;
+            .collect::<ClawResult<Vec<_>>>()?;
+
         let next_cursor = if has_more {
-            records.last().map(|r| r.id.to_string())
+            items.last().map(|item| item.id.to_string())
         } else {
             None
         };
-        Ok((records, next_cursor))
+
+        Ok(ListPage { items, next_cursor })
     }
 
     /// Full-text search over the `memories_fts` index.
-    ///
-    /// The `query` follows FTS5 query syntax.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`ClawError`] if the query fails.
     pub async fn fts_search(&self, query: &str) -> ClawResult<Vec<MemoryRecord>> {
-        let ids: Vec<(String,)> =
-            sqlx::query_as("SELECT id FROM memories_fts WHERE content MATCH ? ORDER BY rank")
-                .bind(query)
-                .fetch_all(self.pool)
-                .await?;
-
-        let mut records = Vec::with_capacity(ids.len());
-        for (id_str,) in ids {
-            #[allow(clippy::type_complexity)]
-            let row: Option<(
-                String,
-                String,
-                String,
-                String,
-                Option<i64>,
-                String,
-                String,
-            )> = sqlx::query_as(
-                "SELECT id, content, memory_type, tags, ttl_seconds, created_at, updated_at \
-                     FROM memories WHERE id = ?",
+        #[allow(clippy::type_complexity)]
+        let rows: Vec<(String, String, String, String, Option<i64>, String, String)> =
+            sqlx::query_as(
+                "SELECT m.id, m.content, m.memory_type, m.tags, m.ttl_seconds, m.created_at, m.updated_at \
+                 FROM memories_fts f \
+                 JOIN memories m ON m.rowid = f.rowid \
+                 WHERE memories_fts MATCH ? \
+                 ORDER BY m.created_at DESC, m.id DESC",
             )
-            .bind(&id_str)
-            .fetch_optional(self.pool)
+            .bind(query)
+            .fetch_all(self.pool)
             .await?;
-            if let Some(r) = row {
-                records.push(Self::row_to_record(r)?);
-            }
-        }
-        Ok(records)
+
+        rows.into_iter().map(Self::row_to_record).collect()
     }
 
     /// Delete all records whose TTL has expired.
-    ///
-    /// Returns the number of records deleted.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`ClawError`] if any deletion fails.
     pub async fn expire_ttl(&self) -> ClawResult<u64> {
         let rows: Vec<(String, Option<i64>, String)> = sqlx::query_as(
             "SELECT id, ttl_seconds, created_at FROM memories WHERE ttl_seconds IS NOT NULL",
@@ -528,11 +444,11 @@ impl<'a> MemoryStore<'a> {
                     .with_timezone(&Utc);
                 let expiry = created_at + chrono::Duration::seconds(ttl);
                 if now >= expiry {
-                    sqlx::query("DELETE FROM memories WHERE id = ?")
+                    sqlx::query("DELETE FROM memories_fts WHERE rowid = (SELECT rowid FROM memories WHERE id = ?)")
                         .bind(&id_str)
                         .execute(self.pool)
                         .await?;
-                    sqlx::query("DELETE FROM memories_fts WHERE id = ?")
+                    sqlx::query("DELETE FROM memories WHERE id = ?")
                         .bind(&id_str)
                         .execute(self.pool)
                         .await?;
